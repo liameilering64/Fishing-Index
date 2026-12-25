@@ -2142,6 +2142,17 @@ html.offline .fr-offline { display: block; }
 /* species guide: rarity edge and badge */
 .gcard { --rc: #7a8c96; box-shadow: inset 0 3px 0 var(--rc), var(--shadow-s) !important; }
 .gcard .rar { position: absolute; z-index: 2; left: 10px; bottom: 10px; }
+.scan { position: relative; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: #fff; }
+:root[data-theme="dark"] .scan { background: #0b1a1f; }
+.scanwait { position: absolute; inset: 0; background: inherit; transition: opacity .3s ease; }
+.scanwait .gdphoto { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; opacity: .45; }
+.scanwait span { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 99px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); font: 600 14px var(--body); text-align: center; }
+.scan.ready .scanwait { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .3s ease, visibility 0s .3s; }
+.scan iframe { width: 100%; height: 100%; border: 0; display: block; }
+.scanbtn { justify-self: start; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: 600 15px var(--body); cursor: pointer; }
+.scanbtn svg { width: 20px; height: 20px; }
+.tag3d { position: absolute; z-index: 2; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 4px; font: 600 12px var(--body); color: var(--ink2); }
+.tag3d svg { width: 15px; height: 15px; }
 .gcard .gart { position: relative; }
 .gcard .gtag, .gcard .gfav { z-index: 3; }
 .gdrar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 2px; font-size: 13px; color: var(--ink2); }
@@ -9503,6 +9514,85 @@ setInterval(() => { if (Math.abs(state.t - Date.now() / 1000) < 600) setTime(Mat
     return r;
   };
 
+  /* ---------- species guide: 3D models, loaded only when tapped ----------
+     id, what it shows ('' = same species), maker ('' = ffish.asia scan, public domain), centre, camera distance, start angle, tilt.
+     Centre and distance were measured from 12 angles so the whole fish stays in frame as it turns. */
+  const SCAN = {
+    king: ['e27d30bd4d7347238e428a8e36d9fde4', 'a Japanese yellowtail (Seriola quinqueradiata), a relative of our kingfish', '', [1.42, -.49, -.24], 98.9, -1.711, .1],
+    amber: ['a8a9844f9d994ada85a89979c9512b77', '', '', [2.05, -.28, -.08], 73.1, -1.651, .1],
+    mactuna: ['8aea25b041e0462f85da35f19f95aa4f', '', '', [2.1, -.02, .47], 97.8, -1.316, .1],
+    mullet: ['9ffa796b4f5d46a7b8b180bc9c47d9bb', '', '', [.88, .48, .08], 65.4, -1.821, .1],
+    bream: ['aac431d0293945a883defcd8a959715b', 'a white seabream (Diplodus sargus), from the same family as our bream', 'BlueMesh', [-.236, -1.413, -.016], 21.45, 2.925, .1],
+    snapper: ['6a4bd3266a404fb095b76f2f5379cb76', 'a Japanese red seabream (Pagrus major), a close relative', 'bunnopen', [-.008, -.02, -.023], .634, .13, .1],
+    flathead: ['a3501d7d795d4da7ab1e3e675bd8df48', 'a Japanese flathead (Platycephalus), a close relative', '', [1.75, 0, .82], 95.5, 4.712, .55],
+    luderick: ['b91832f1336d4ad380946d50f9537735', 'a largescale blackfish (Girella punctata), a close relative without the bars', '', [1.07, -.17, .27], 68.1, -1.693, .1],
+    whiting: ['c747cc9d14494a588e8a526e0da1336c', 'a Japanese whiting (Sillago japonica), a close relative', '', [.54, -.24, .25], 76.4, -1.76, .1],
+    squid: ['d448702226ca4852b07d2fc004d017cc', 'a bigfin reef squid (Sepioteuthis lessoniana), a close relative', 'Nestaeric', [-.02, .01, 0], .66, -2.52, .1],
+    arrow: ['5f0688cb4ab64a398784118130987a15', 'a Japanese flying squid (Todarodes pacificus), from the same family', '', [.28, .46, -.12], 92.9, -1.558, .25],
+    cuttle: ['6e2d52d86e98474a9541b9939d0b9f27', 'a cuttlefish, but its maker doesn’t say which species', 'Etherion Designs', [-15.74, -4.84, 20.87], 116, -.087, .15],
+    ljacket: ['9a9f5a1801a24b618fdf5de4b685852b', 'a thread-sail filefish (Stephanolepis cirrhifer), one of the leatherjacket family', '', [.28, -.02, .24], 43.3, -1.571, .1],
+    flounder: ['8abb6d1daa1744e293a005560c5f4107', 'a cinnamon flounder (Pseudorhombus cinnamoneus), a close relative', '', [1.15, -.17, .48], 74, -1.732, .1],
+    yakka: ['916ebd3c4e294706be777d3c389b9641', 'a Japanese jack mackerel (Trachurus japonicus), a close relative', 'bunnopen', [-.002, -.013, -.008], .342, .19, .1],
+    slimy: ['7791d8e2c3e24232b06c449ded599667', 'a chub mackerel (Scomber japonicus), a close relative', 'bunnopen', [-.004, -.024, .003], .279, .128, .1],
+    garfish: ['8b5272d0c3ba4795855647a55937a5f7', 'a Japanese halfbeak (Hyporhamphus sajori), a close relative', '', [-.63, -.09, -.05], 39, -1.588, .1],
+    tailor: ['3c007d219b704a8abd5a8f3bd302642e', '', '3dsam79', [-3.42, -3.85, 5.88], 41, .093, .1],
+    bonito: ['f2530f6ec8504a77be5c7b224895b40e', 'an Atlantic bonito (Sarda sarda), a close relative', 'Archive RO_BG', [43, -5.76, 86.96], 440, -1.671, .1],
+  };
+  const CUBE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg>';
+  let scanOpen = null, scanApi = null, scanLib = null;
+  const scanBg = () => { if (scanApi) scanApi.setBackground({ color: themeName() === 'dark' ? [.043, .102, .122] : [1, 1, 1] }); };
+  new MutationObserver(scanBg).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  function loadScanLib() {
+    if (window.Sketchfab) return Promise.resolve();
+    return scanLib || (scanLib = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://static.sketchfab.com/api/sketchfab-viewer-1.12.1.js'; s.onload = ok; s.onerror = () => { scanLib = null; s.remove(); no(); }; document.head.appendChild(s); }));
+  }
+  function openScan(k) {
+    const fig = $('guidebody').querySelector('.gfig'), S = SCAN[k]; if (!fig || !S) return;
+    scanOpen = k; scanApi = null;
+    fig.innerHTML = '<div class="scan"><iframe title="' + esc(SPECIES[k].name) + ' in 3D" allow="autoplay; fullscreen" allowfullscreen></iframe><div class="scanwait">' + photo(k, 'gdphoto', SPECIES[k].name) + '<span role="status">Loading 3D model…</span></div></div>' +
+      '<button type="button" class="scanbtn" data-scan="">Back to picture</button>' +
+      '<figcaption>' + (S[1] ? 'This is ' + esc(S[1]) + '. ' : 'Same species as ours. ') + (S[2] ? '3D model by ' : '3D scan by ') + '<a href="https://sketchfab.com/3d-models/' + S[0] + '" target="_blank" rel="noopener">' + esc(S[2] || 'ffish.asia') + '</a>' + (S[2] ? ' on Sketchfab' : ', public domain') + '</figcaption>';
+    const box = fig.querySelector('.scan'), frame = box.querySelector('iframe'), wait = box.querySelector('.scanwait'), here = () => frame.isConnected;
+    const fail = () => { if (here() && !box.classList.contains('ready')) wait.querySelector('span').textContent = 'The 3D model didn’t load. Go back to the picture and try again.'; };
+    const slow = setTimeout(fail, 90000);
+    loadScanLib().then(() => { if (!here()) return; new Sketchfab('1.12.1', frame).init(S[0], {
+      autostart: 1, camera: 0, autospin: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : .15, ui_infos: 0, ui_controls: 0, ui_stop: 0, ui_hint: 0, scrollwheel: 0, dnt: 1, transparent: 1, max_texture_size: 2048,
+      success(api) {
+        api.addEventListener('viewerready', () => {
+          if (!here()) return; clearTimeout(slow); scanApi = api; scanBg();
+          api.setPostProcessing({ vignetteEnable: false, grainEnable: false, chromaticAberrationEnable: false, bloomEnable: false });
+          api.setEnableCameraConstraints(false, { preventFocus: true });
+          const [T, D, A, E] = S.slice(3), P = [T[0] + D * Math.cos(E) * Math.cos(A), T[1] + D * Math.cos(E) * Math.sin(A), T[2] + D * Math.sin(E)];
+          /* the viewer can ignore camera moves for its first moments, so repeat until one holds */
+          let held = 0, n = 0; const show = () => { scanBg(); box.classList.add('ready'); };
+          (function frameIt() {
+            if (!here()) return; api.setCameraLookAt(P, T, 0);
+            setTimeout(() => { if (here()) api.getCameraLookAt((e, c) => { const d = e ? 0 : Math.hypot(...c.position.map((v, i) => v - c.target[i])); held = Math.abs(d - D) < D * .02 ? held + 1 : 0; if (held > 2 || ++n > 20) show(); else frameIt(); }); }, 350);
+          })();
+        });
+      }, error: fail }); }, fail);
+  }
+  const _renderGuide44 = renderGuide;
+  renderGuide = function () {
+    const live = $('guidebody');
+    if (scanOpen && scanOpen === state.guideSp && live.querySelector('.scan') && window.morphdom) {
+      /* keep the running 3D view: draw the page beside it, then update everything except the figure */
+      const tmp = document.createElement('div'); live.id = 'guidebody-live'; tmp.id = 'guidebody'; tmp.hidden = true; live.after(tmp);
+      try { _renderGuide44.apply(this, arguments); } finally { tmp.remove(); live.id = 'guidebody'; }
+      morphdom(live, tmp, { childrenOnly: true, onBeforeElUpdated: a => !a.classList.contains('gfig') });
+      return;
+    }
+    scanOpen = null;
+    const r = _renderGuide44.apply(this, arguments);
+    if (!state.guideSp) live.querySelectorAll('.gcard[data-gsp]').forEach(c => { const art = c.querySelector('.gart'); if (art && SCAN[c.dataset.gsp]) art.insertAdjacentHTML('beforeend', '<span class="tag3d">' + CUBE + '3D</span>'); });
+    else if (SCAN[state.guideSp]) { const im = live.querySelector('.gfig .gdphoto'); if (im) im.insertAdjacentHTML('afterend', '<button type="button" class="scanbtn" data-scan="' + state.guideSp + '">' + CUBE + 'View in 3D</button>'); }
+    return r;
+  };
+  $('view-guide').addEventListener('click', e => {
+    const b = e.target.closest('[data-scan]'); if (!b) return;
+    if (b.dataset.scan) openScan(b.dataset.scan); else { scanOpen = null; renderGuide(); }
+    const n = $('guidebody').querySelector('.scanbtn'); if (n) n.focus({ preventScroll: true });
+  });
   /* ---------- phones: thumb-sized map taps, a close button, layers in one panel ---------- */
   const coarse = matchMedia('(pointer: coarse)');
   if (window.L && map) $('map').addEventListener('click', e => {
