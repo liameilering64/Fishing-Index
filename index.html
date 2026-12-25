@@ -5028,7 +5028,7 @@ function renderSpotPanel(s) {
    finer and longer leader in clear water, smellier bait in dirty water. */
 const OZ = [[3.5, '1/8 oz'], [5.3, '3/16 oz'], [7, '1/4 oz'], [10.5, '3/8 oz'], [14, '1/2 oz'], [21, '3/4 oz'], [28, '1 oz'], [42, '1½ oz'], [57, '2 oz'], [85, '3 oz'], [113, '4 oz']];
 const RIGTIP = {
-  king: { still: 'Live bait under a float', run: 'Live bait on a running sinker', at: .45, wt: [12, 28], lead: ['30 lb, 2 m', '40 lb, 1.5 m', '40 lb, 1.5 m'], bait: ['Live yakka or squid', 'Squid head and guts'] },
+  king: { still: 'Live bait under a float', run: 'Live bait on a running sinker', at: .45, wt: [12, 28], lead: ['30 lb, 2 m', '40 lb, 1.5 m', '40 lb, 1.5 m'], bait: ['Live squid or cuttlefish', 'Squid head and guts'] },
   amber: { still: 'Live bait, lightly weighted', run: 'Live bait on a running sinker', at: .3, wt: [14, 34], lead: ['60 lb, 2 m', '80 lb, 2 m', '80 lb, 2 m'], bait: ['Live yakka or slimy mackerel', 'Whole squid'] },
   jew: { still: 'Two-hook rig, light running sinker', run: 'Two-hook rig, running sinker', at: .25, wt: [14, 56], lead: ['40 lb, 1.5 m', '50 lb, 1 m', '60 lb, 1 m'], bait: ['Live or fresh squid', 'Fresh squid head and guts'], night: 'Fresh squid head and guts' },
   bream: { still: 'Unweighted bait', run: 'Running sinker', at: .25, wt: [2, 12], lead: ['6 lb, 1.5 m', '8 lb, 1 m', '10 lb, 1 m'], bait: ['Live nippers or worms', 'Mullet or chicken gut'] },
@@ -8330,7 +8330,7 @@ function spotBoosts(spot, sp, t) {
   if (P && P.sp.includes(sp)) B.push({ v: .2, k: 'prod', label: 'Reliable producer for ' + SPECIES[sp].short.toLowerCase() + ' in angler reports', src: P.src });
   for (const T of TREND_BOOST) {
     if (T.sp !== sp || !(T.spots ? T.spots.includes(spot.id) : T.regions.includes(spot.region))) continue;
-    const age = (t - T.at) / 86400; if (age < -2 || age > 21) continue;
+    const age = (t - T.at) / 86400; if (age < -2 || age > 21 || (T.to && t >= T.to)) continue;   // "to": a newer report says otherwise
     const v = .2 * (1 - Math.max(0, age) / 21); if (v > .02) B.push({ v, k: 'trend', label: 'Recent report: ' + T.txt, src: [T.src] });
   }
   const LS = typeof logStats === 'function' ? logStats(spot.id) : null, n = LS && LS.recent ? LS.recent[sp] || 0 : 0;
@@ -8854,7 +8854,23 @@ TRENDS.unshift({ src: 'fs11d', date: '11 Dec 2026', items: [
   ['salmon', 'Beaches producing a mixed bag of salmon, bream and whiting.'],
 ] });
 TREND_BOOST.push(
-  { src: 'fs11d', at: Date.UTC(2026, 11, 11) / 1000, sp: 'king', regions: [3, 4, 5, 6], txt: 'solid kings on the lower-harbour points and headlands' },
+  { src: 'fs11d', at: Date.UTC(2026, 11, 11) / 1000, to: Date.UTC(2026, 11, 24) / 1000, sp: 'king', regions: [3, 4, 5, 6], txt: 'solid kings on the lower-harbour points and headlands' },
+);
+
+
+/* v44: Fishing Station report, 25 Dec 2026 */
+SRC.fs25d = { t: 'Fishing Station · Fishing Report, 25 Dec 2026', u: 'https://www.fishingstation.com.au/blogs/local-fishing-reports/fishing-report-25-december' };
+TRENDS.unshift({ src: 'fs25d', date: '25 Dec 2026', items: [
+  ['king', 'Hard to find inside the harbour. The better kings are around the outer harbour and nearby headlands, on live squid or cuttlefish. They’re mostly ignoring yakkas and slimies. Smaller rats at Scotland Island, Pittwater, on lures and live squid.'],
+  ['luderick', 'The standout off the ocean rocks. Drift cabbage weed under a float.'],
+  ['flathead', 'Good flathead and mulloway in the deeper water off Stokes Point, Pittwater.'],
+  ['whiting', 'Off the beaches on live beach worms, but most are undersized, so measure them. Bream have slowed.'],
+  ['snapper', 'Some very big snapper offshore, closer in than the bull mahi mahi. Marlin are quiet.'],
+  [null, 'Clear water, weed and strong sea breezes are making the beaches tricky. Few pelagics off the rocks yet, and sharks are moving onto the beaches after dark.'],
+] });
+TREND_BOOST.push(
+  { src: 'fs25d', at: Date.UTC(2026, 11, 25) / 1000, sp: 'king', spots: ['middle-head', 'obelisk', 'q-station', 'camp-cove', 'b-sow-pigs', 'b-grotto', 'y-quarantine', 'y-middle-head', 'y-obelisk', 'k-11', 'k-14', 'k-15', 'k-16', 'w-centurion'], txt: 'better kings around the outer harbour and headlands' },
+  { src: 'fs25d', at: Date.UTC(2026, 11, 25) / 1000, sp: 'luderick', spots: ['middle-head', 'camp-cove', 'bottle-glass', 'clement', 'federation', 'little-manly-point', 'manly-point', 'q-station'], txt: 'luderick biting very well off the rocks' },
 );
 
 initUI(); initCal(); initDock(); initViews(); initDrawer(); initCond(); initAccounts();
