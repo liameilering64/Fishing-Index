@@ -2831,8 +2831,15 @@ const _pf = new Intl.DateTimeFormat('en-AU', { timeZone: TZ, year: 'numeric', mo
 function parts(t) { const o = {}; for (const x of _pf.formatToParts(new Date(t * 1000))) if (x.type !== 'literal') o[x.type] = +x.value; if (o.hour === 24) o.hour = 0; return o; }
 function tzOff(t) { const p = parts(t); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000 - t; }
 function midnight(y, m, d) { const g = Date.UTC(y, m - 1, d) / 1000; let t = g - tzOff(g); t = g - tzOff(t); return t; }
-function dayStart(t) { const p = parts(t); return midnight(p.year, p.month, p.day); }
-function dayKey(t) { const p = parts(t); return p.year + '-' + p.month + '-' + p.day; }
+/* date sums are slow and asked for constantly: remember each half hour's day (Sydney midnights always fall on one) */
+const _days = new Map();
+function dayOf(t) {
+  const k = Math.floor(t / 1800); let d = _days.get(k);
+  if (!d) { const p = parts(t); if (_days.size > 20000) _days.clear(); _days.set(k, d = { start: midnight(p.year, p.month, p.day), key: p.year + '-' + p.month + '-' + p.day, mf: p.month - 1 + (p.day - 1) / 31 }); }
+  return d;
+}
+function dayStart(t) { return dayOf(t).start; }
+function dayKey(t) { return dayOf(t).key; }
 const _tf = new Intl.DateTimeFormat('en-AU', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true });
 const fmtT = t => _tf.format(new Date(t * 1000)).replace(/ |\s/g, ' ').replace(/\s?([ap])\.?\s?m\.?$/i, (m, a) => ' ' + a.toLowerCase() + 'm');
 const fmtTs = t => fmtT(t).replace(':00', '').replace(' am', 'a').replace(' pm', 'p');
@@ -2975,7 +2982,14 @@ function turnsAround(t) {
 }
 const tideAt = (spot, t) => tideRaw(t - spot.lag * 60);
 function spotTurns(spot, t0, t1) { const out = []; for (const k of [t0 - 3600, t0 + 43200, t1 + 3600]) for (const x of turnsAround(k - spot.lag * 60)) { const tt = x.t + spot.lag * 60; if (tt >= t0 && tt < t1 && !out.some(o => Math.abs(o.t - tt) < 600)) out.push({ ...x, t: tt }); } return out.sort((a, b) => a.t - b.t); }
+/* spots with the same tide delay share a tide, so work each one out once */
+const _tides = new Map();
 function tideState(spot, t) {
+  const k = spot.lag + '|' + t; let v = _tides.get(k);
+  if (v === undefined) { if (_tides.size > 40000) _tides.clear(); _tides.set(k, v = tideCalc(spot, t)); }
+  return v;
+}
+function tideCalc(spot, t) {
   const tt = t - spot.lag * 60, h = tideRaw(tt);
   if (h == null) return null;
   const rate = (tideRaw(tt + 900) - tideRaw(tt - 900)) * 2;
@@ -2990,7 +3004,7 @@ function tideState(spot, t) {
 /* ===================================================================== conditions & score */
 const _sun = new Map();
 function sunFor(t) { const k = dayKey(t); if (!_sun.has(k)) _sun.set(k, SunCalc.getTimes(new Date((dayStart(t) + 43200) * 1000), -33.82, 151.24)); return _sun.get(k); }
-function monthFrac(t) { const p = parts(t); return p.month - 1 + (p.day - 1) / 31; }
+function monthFrac(t) { return dayOf(t).mf; }
 function seasonVal(arr, mf) { const x = mf - .5 + 12, i = Math.floor(x) % 12; return lerp(arr[i], arr[(i + 1) % 12], x - Math.floor(x)); }
 function clarityIdx(spot, c) { return clamp((c.rainW / 32) * (.35 + .65 * spot.runoff) + Math.max(0, (c.wind.spd - 25) / 40) * .3, 0, 1); }
 const _cc = new Map();
@@ -4842,7 +4856,12 @@ function solunarDay(t) {
   const out = { d0, majors, minors, phase: ill.phase, fraction: ill.fraction, phaseScore, coinc, rating };
   _sol.set(k, out); return out;
 }
+const _sols = new Map();
 function solunarAt(t) {
+  let v = _sols.get(t); if (!v) { if (_sols.size > 5000) _sols.clear(); _sols.set(t, v = solunarCalc(t)); }
+  return v;
+}
+function solunarCalc(t) {
   const ps = [solunarDay(t - 86400), solunarDay(t), solunarDay(t + 86400)];
   let act = .3, period = null;
   for (const d of ps) {
@@ -5239,18 +5258,24 @@ function spotPhoto(id, cls) {
   const p = SPOTPH[id]; if (!p) return '';
   return '<figure class="' + (cls || 'sphoto') + '"><img src="' + p.src + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest(\'figure\').remove()"><figcaption>Photo: <a href="' + p.page + '" target="_blank" rel="noopener">' + esc(p.art) + '</a> · ' + esc(p.lic) + ' · taken nearby</figcaption></figure>';
 }
-const REPS = ['killarney', 'beauty-stretch', 'clontarf-baths', 'balmoral-wharf', 'clement', 'little-manly-point', 'cremorne', 'blues', 'balls-head', 'middle-head'];
 const CSUB = [['overview', 'Overview'], ['wind', 'Wind'], ['tide', 'Tide'], ['pressure', 'Pressure'], ['sky', 'Sky & light'], ['water', 'Water'], ['moon', 'Moon & solunar']];
 state.cloc = state.cloc || 'harbour'; state.csub = state.csub || 'overview';
 const cSpot = () => state.cloc === 'harbour' ? null : SPOTS.find(s => s.id === state.cloc) || null;
 const cSp = s => state.target !== 'all' ? state.target : s ? (spotScore(s, state.t) || { sp: s.species[0] }).sp : topSpecies();
 const cLoc = () => cSpot() || REF;
+/* the whole harbour: every spot (shore and boat) scored on its best fish, or on the target fish, then averaged */
+const _hs = new Map(); let _hsD, _hsLogs;
+function harbourScore(t) {
+  if (_hsD !== D || _hsLogs !== ACC.pub.bySpot) { _hs.clear(); _hsD = D; _hsLogs = ACC.pub.bySpot; }   // new forecast or new catches
+  const k = state.target + '|' + t; if (_hs.has(k)) return _hs.get(k);
+  let a = 0, n = 0; for (const s of SPOTS) { const r = spotScore(s, t); if (r) { a += r.score; n++; } }
+  const v = n ? a / n : null; if (_hs.size > 20000) _hs.clear(); _hs.set(k, v); return v;
+}
 /* overall score at a time for the current location */
 function locScore(t) {
   const s = cSpot();
   if (s) { const r = spotScore(s, t); return r ? r.score : null; }
-  let a = 0, n = 0; for (const id of REPS) { const sp = SPOTS.find(x => x.id === id), r = sp && spotScore(sp, t); if (r) { a += r.score; n++; } }
-  return n ? a / n : null;
+  return harbourScore(t);
 }
 /* day rating = best 2-hour window between 4 am and 9 pm */
 const _dayCache = new Map();
@@ -5419,7 +5444,7 @@ function renderCond() {
   const el = $('condbody'); if (!el) return;
   const s = cSpot(), loc = cLoc(), t = state.t, d0 = dayStart(t), sp = cSp(s), now = clamp(Math.round((t - d0) / 1800), 0, 48);
   const sc = locScore(t), dr = dayRating(d0);
-  let h = '<div class="chead"><div><span class="eyebrow">Conditions · ' + esc(fmtD(t)) + ' · ' + esc(fmtT(t)) + '</span><h1>' + esc(s ? s.name : 'Sydney Harbour') + '</h1><p>' + (s ? esc(REGIONS[s.region]) + ' · ' + esc(s.type) : 'Averaged across ten spots from Middle Harbour to the Heads') + ' · scored for <b>' + esc(SPECIES[sp].short.toLowerCase()) + '</b></p></div>';
+  let h = '<div class="chead"><div><span class="eyebrow">Conditions · ' + esc(fmtD(t)) + ' · ' + esc(fmtT(t)) + '</span><h1>' + esc(s ? s.name : 'Sydney Harbour') + '</h1><p>' + (s ? esc(REGIONS[s.region]) + ' · ' + esc(s.type) : state.target === 'all' ? 'Average of all ' + SPOTS.length + ' spots, each on its best fish' : 'Average of the ' + SPOTS.filter(x => x.species.includes(sp)).length + ' ' + esc(SPECIES[sp].short.toLowerCase()) + ' spots') + (s ? ' · scored for <b>' + esc(SPECIES[sp].short.toLowerCase()) + '</b>' : '') + '</p></div>';
   h += '<div class="cloc"><label class="eyebrow" for="clocin">Location</label><div class="clocrow"><input id="clocin" type="search" list="cloclist" placeholder="Type a spot…" autocomplete="off" value=""><datalist id="cloclist"><option value="Whole harbour"></option>' + SPOTS.map(x => '<option value="' + esc(x.name) + '"></option>').join('') + '</datalist>' +
     (s ? '<button type="button" class="ghost" data-cloc="harbour">Whole harbour</button><button type="button" class="ghost" data-cmap="' + s.id + '">Show on map</button>' : '') + '</div></div></div>';
   h += '<div class="cgrid2"><div class="cmain">';
@@ -5434,7 +5459,7 @@ function condPanel(k, s, loc, sp, t, d0, now, sc, dr) {
     const c = cond(loc, t), r = c && scoreSp(loc, sp, c);
     h += '<div class="covh">' + (sc != null ? ring(sc, 92) : '') + '<div><span class="eyebrow">Right now</span><h2>' + (sc == null ? 'No data' : sc >= 7 ? 'Prime' : sc >= 5.5 ? 'Good' : sc >= 4 ? 'Fair' : 'Tough') + '</h2><p>' + (r ? esc(reason(r)) + '.' : '') + (dr ? ' Best window this day <b>' + fmtT(dr.from) + '–' + fmtT(dr.from + 7200) + '</b> (' + dr.score.toFixed(1) + ').' : '') + '</p>' + (dr ? '<button type="button" class="btn" data-ct="' + (dr.from + 3600) + '">Jump to the best window</button>' : '') + '</div></div>';
     h += '<span class="eyebrow">Overall rating through the day</span>' + tsChart(cSeries(d0, 1800, 48, 'score'), { k: 'score', lo: 0, hi: 10, ticks: dayTicks(), now, label: 'Overall fishing rating through the day', read: rdFn('/10', 1) });
-    h += '<span class="eyebrow">Each condition through the day</span>' + dayGrid(d0, now);
+    h += '<span class="eyebrow">Each condition through the day, for ' + esc(SPECIES[sp].short.toLowerCase()) + '</span>' + dayGrid(d0, now);
     h += '<span class="eyebrow">Next 7 days</span><div class="week7">';
     for (let i = 0; i < 7; i++) { const dd = dayStart(d0 + i * 86400 + 43200), x = i === 0 ? dayRating(dd) : dayRatingQ(dd); h += '<button type="button" class="w7' + (i === 0 ? ' sel' : '') + (x === undefined ? ' pend' : '') + '" data-cday="' + dd + '"><span class="meta">' + esc(fmtD(dd + 43200).split(',')[0]) + '</span><b style="color:' + (x ? sCol(x.score) : 'var(--ink3)') + '">' + (x ? x.score.toFixed(1) : '–') + '</b><i style="height:' + (x ? Math.round(x.score * 6) : 0) + 'px;background:' + (x ? sCol(x.score) : 'var(--line)') + '"></i><span class="mt">' + (x ? fmtTs(x.from) : '') + '</span>' + (x && !x.fc ? '<em>outlook</em>' : '') + '</button>'; }
     h += '</div>';
