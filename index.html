@@ -2918,21 +2918,23 @@ function windMix(lat, lon) {
   return row(GROWS[GROWS.length - 1], 1);
 }
 for (const s of SPOTS) s.gi = nearestGrid(s.lat, s.lon);
-const REF = { id: 'ref', name: 'Fort Denison', lag: 0, gi: nearestGrid(-33.822, 151.245), mix: windMix(-33.855, 151.225), runoff: .4, exposed: [], tide: 'any', species: Object.keys(SPECIES) };
+const REF = { id: 'ref', name: 'Fort Denison', lag: 0, gi: nearestGrid(-33.822, 151.245), mix: windMix(-33.855, 151.225), runoff: Math.round(SPOTS.reduce((a, s) => a + s.runoff, 0) / SPOTS.length * 100) / 100, exposed: [], tide: 'any', species: Object.keys(SPECIES) };
 
 /* ===================================================================== data */
 async function fetchJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(new URL(url).host + ' returned ' + r.status); return r.json(); }
 async function loadData(force) {
-  if (!force) { try { localStorage.removeItem('hbi-wx-v2'); } catch (e) {} const c = store('hbi-wx-v3'); if (c && Date.now() - c.at < 30 * 60e3 && c.wx && c.wx.length === GRID.length) return c; }
+  if (!force) { try { localStorage.removeItem('hbi-wx-v2'); localStorage.removeItem('hbi-wx-v3'); } catch (e) {} const c = store('hbi-wx-v4'); if (c && Date.now() - c.at < 30 * 60e3 && c.wx && c.wx.length === GRID.length && c.rain) return c; }
   const la = GRID.map(g => g.lat).join(','), lo = GRID.map(g => g.lon).join(',');
   const wxU = 'https://api.open-meteo.com/v1/forecast?latitude=' + la + '&longitude=' + lo +
     '&hourly=temperature_2m,precipitation,pressure_msl,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m&past_days=3&forecast_days=14&cell_selection=nearest&timezone=UTC&timeformat=unixtime&wind_speed_unit=kmh';
   const mU = 'https://marine-api.open-meteo.com/v1/marine?latitude=-33.835&longitude=151.285&hourly=sea_surface_temperature,swell_wave_height,swell_wave_period,swell_wave_direction&past_days=3&forecast_days=8&cell_selection=sea&timezone=UTC&timeformat=unixtime';
-  const [w, m] = await Promise.allSettled([fetchJSON(wxU), fetchJSON(mU)]);
+  const rU = 'https://api.open-meteo.com/v1/forecast?latitude=' + CATCH.map(x => x[0]).join(',') + '&longitude=' + CATCH.map(x => x[1]).join(',') + '&hourly=precipitation&past_days=31&forecast_days=14&timezone=UTC&timeformat=unixtime';
+  const [w, m, rn] = await Promise.allSettled([fetchJSON(wxU), fetchJSON(mU), fetchJSON(rU)]);
   if (w.status !== 'fulfilled') throw w.reason;
   const arr = Array.isArray(w.value) ? w.value : [w.value];
   const data = { at: Date.now(), wx: arr.map(a => a.hourly), marine: m.status === 'fulfilled' ? m.value.hourly : null };
-  store('hbi-wx-v3', data);
+  data.rain = rn.status === 'fulfilled' && Array.isArray(rn.value) && rn.value.length === CATCH.length ? { t0: rn.value[0].hourly.time[0], p: rn.value.map(a => a.hourly.precipitation.map(x => x || 0)) } : (store('hbi-wx-v4') || {}).rain || null;
+  store('hbi-wx-v4', data);
   return data;
 }
 const fcStart = () => D ? D.wx[0].time[0] : Infinity;
@@ -2957,10 +2959,38 @@ function windPt(gi, t) {
   const a = uv(i), b = uv(j), u = lerp(a[0], b[0], k), v = lerp(a[1], b[1], k);
   return { u, v, spd: lerp(h.wind_speed_10m[i] || 0, h.wind_speed_10m[j] || 0, k), from: (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360, gust: lerp(h.wind_gusts_10m[i] || 0, h.wind_gusts_10m[j] || 0, k) };
 }
-function rainWeighted(gi, t) {
-  const h = D.wx[gi], T = h.time; let s = 0;
-  for (let i = floorIdx(T, t - 72 * 3600); i <= floorIdx(T, t); i++) { const age = (t - T[i]) / 3600; if (age < 0) continue; s += (h.precipitation[i] || 0) * (age < 24 ? 1 : age < 48 ? .6 : .3); }
-  return s;
+/* Stormwater runoff. Rain over each catchment is turned into runoff, then settles and flushes out at a rate that depends on how far the spot is from the Heads.
+   - Under about 5 mm a day barely reaches the harbour; 50 mm a day sends a brown plume down it (Lee, Birch & Lemckert 2011; Hedge et al. 2014).
+   - Part of the load clears in a day or two as the fresh layer breaks up; the fine sediment stays. Suspended sediment took about 28 days to return to normal
+     after a three-day storm (Lee et al. 2011, in Birch & Richards 2013), while water near the Heads is renewed within days (Johnston et al. 2015).
+   - Checked against February 2020: nine days after 200 mm+ the harbour was still dirty, Middle Harbour worst, with Watsons Bay to North Head fishing well. */
+const CATCH = [[-33.80, 151.00], [-33.76, 151.12], [-33.74, 151.19], [-33.85, 151.22]];   // Parramatta River, Lane Cove River, Middle Harbour, main harbour
+const FEEDS = [[0, 0, 1, 0], [0, 0, 1, 0], [0, 0, .8, .2], [.2, 0, .4, .4], [0, 0, .4, .6], [.4, .2, 0, .4], [.3, 0, 0, .7], [.4, .2, 0, .4], [.2, .8, 0, 0], [.7, .3, 0, 0], [1, 0, 0, 0], [.3, 0, .1, .6]];
+let _ro = { at: -1 };
+function runoffAt(spot, t) {
+  if (!D) return 0;
+  if (_ro.at !== D.at) {
+    let R = D.rain;
+    if (!R) { const h = D.wx[REF.gi]; R = { t0: h.time[0], p: CATCH.map(() => h.precipitation.map(x => x || 0)) }; }   // rain history unavailable: use what we have
+    _ro = { at: D.at, t0: R.t0, m: new Map(), eff: R.p.map(p => { let day = 0; return p.map((x, i) => { day += x - (i >= 24 ? p[i - 24] : 0); return x * (.1 + .8 * clamp((day - 5) / 40, 0, 1)); }); }) };
+  }
+  const mix = FEEDS[spot.region] || FEEDS[5], r = spot.runoff, key = (spot.region ?? 5) + '|' + r; let a = _ro.m.get(key);
+  if (!a) {
+    const kf = Math.exp(-1 / (24 * 1.3)), ks = Math.exp(-1 / (24 * (2 + 9 * Math.pow(r, 1.3)))), g = .06 + .94 * r, n = _ro.eff[0].length; let f = 0, s = 0;
+    a = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let e = 0; for (let k = 0; k < 4; k++) if (mix[k]) e += _ro.eff[k][i] * mix[k]; f = f * kf + e * .55; s = s * ks + e * .45; a[i] = g * (f + s); }
+    _ro.m.set(key, a);
+  }
+  const x = (t - _ro.t0) / 3600 - 12 * (1 - r), i = Math.floor(x);   // the plume takes about half a day to work down to the Heads
+  return i < 0 ? 0 : i >= a.length - 1 ? a[a.length - 1] : lerp(a[i], a[i + 1], x - i);
+}
+/* the usual colour of the water in dry weather: the upper rivers are never clear */
+const dryClar = spot => .04 + .3 * Math.pow(spot.runoff, 1.5);
+/* when the runoff will have mostly gone, allowing for rain in the forecast; null = nothing to clear, Infinity = beyond the forecast */
+function clearsBy(spot, t) {
+  const stain = x => 1 - Math.exp(-runoffAt(spot, x) / 12); if (!D || stain(t) < .1) return null;
+  for (let x = t + 21600; x < fcEnd(); x += 21600) if (stain(x) < .1) return x;
+  return Infinity;
 }
 function marineAt(k, t) { const m = D && D.marine; if (!m || !m.time || t < m.time[0] || t > m.time[m.time.length - 1]) return null; return interp(m.time, m[k], t); }
 
@@ -3017,7 +3047,11 @@ const _sun = new Map();
 function sunFor(t) { const k = dayKey(t); if (!_sun.has(k)) _sun.set(k, SunCalc.getTimes(new Date((dayStart(t) + 43200) * 1000), -33.82, 151.24)); return _sun.get(k); }
 function monthFrac(t) { return dayOf(t).mf; }
 function seasonVal(arr, mf) { const x = mf - .5 + 12, i = Math.floor(x) % 12; return lerp(arr[i], arr[(i + 1) % 12], x - Math.floor(x)); }
-function clarityIdx(spot, c) { return clamp((c.rainW / 32) * (.35 + .65 * spot.runoff) + Math.max(0, (c.wind.spd - 25) / 40) * .3, 0, 1); }
+function clarityIdx(spot, c) {
+  const base = dryClar(spot), tide = 1 + .3 * (.5 - c.tide.stage) * (spot.runoff < .75 ? 1 : .4);   // the run-in brings cleaner ocean water, low tide leaves the dirtiest
+  c.stain = 1 - Math.exp(-c.rainW * tide / 12);
+  return clamp(base + (1 - base) * c.stain + Math.max(0, (c.wind.spd - 25) / 40) * .3, 0, 1);
+}
 const _cc = new Map();
 function cond(spot, t) {
   const key = spot.id + '|' + Math.round(t / 60) + '|' + (D ? D.at : 0);
@@ -3028,7 +3062,7 @@ function cond(spot, t) {
   if (c.fc) {
     const gi = spot.gi; c.wind = windAt(spot, t);
     c.p = wxv(gi, 'pressure_msl', t); c.dp3 = c.p - wxv(gi, 'pressure_msl', t - 3 * 3600); c.dp24 = c.p - wxv(gi, 'pressure_msl', t - 24 * 3600);
-    c.cloud = wxv(gi, 'cloud_cover', t); c.rain = wxv(gi, 'precipitation', t); c.air = wxv(gi, 'temperature_2m', t); c.rainW = rainWeighted(gi, t);
+    c.cloud = wxv(gi, 'cloud_cover', t); c.rain = wxv(gi, 'precipitation', t); c.air = wxv(gi, 'temperature_2m', t); c.rainW = runoffAt(spot, t);
     c.clar = clarityIdx(spot, c);
   }
   const sst = marineAt('sea_surface_temperature', t);
@@ -3055,7 +3089,7 @@ function scoreSp(spot, sp, c) {
   const nDawn = near(sun.sunrise), nDusk = near(sun.sunset), change = Math.max(nDawn, nDusk);
   const dark = ms < sun.dawn.getTime() || ms > sun.dusk.getTime();
   let sky = lerp(dark ? G.times.night : G.times.day, nDawn > nDusk ? G.times.dawn : G.times.dusk, change);
-  if (dark && B.rainNight && c.fc && c.clar > .4) sky += .15;   // bream switch to feeding at night after heavy rain (Payne et al. 2013)
+  if (dark && B.rainNight && c.fc && c.stain > .3) sky += .15;   // bream switch to feeding at night after heavy rain (Payne et al. 2013)
   let sw = change > .35 ? (Math.abs(ms - sun.sunrise) < Math.abs(ms - sun.sunset) ? 'Dawn changeover' : 'Dusk changeover') : dark ? 'Dark' : 'Daylight';
   if (c.fc) {
     if (!dark && change < .35) { if (c.cloud > 60) { sky += S.overcast; sw += ', overcast'; } else if (c.cloud < 20) { sky -= S.overcast * .6; sw += ', bright sun'; } else sw += ', ' + Math.round(c.cloud) + '% cloud'; }
@@ -3083,8 +3117,8 @@ function scoreSp(spot, sp, c) {
   const [lo, hi] = S.temp, off = c.sst < lo ? lo - c.sst : c.sst > hi ? c.sst - hi : 0;
   f.temp = clamp(1 - .17 * off, .2, 1); why.temp = c.sst.toFixed(1) + ' °C' + (c.sstClim ? ' typical' : '');
   const sv = seasonVal(S.season, c.month); f.season = sv; why.season = sv > .8 ? 'peak season' : sv > .6 ? 'in season' : sv > .4 ? 'some around' : 'off season';
-  const li = spot.species.indexOf(sp); f.loc = li < 0 ? .45 : Math.max(.55, 1 - li * .08);
-  const LS = typeof logStats === 'function' ? logStats(spot.id) : null; if (LS && LS.n) { const w = LS.n / (LS.n + 40); f.loc = (1 - w) * f.loc + w * Math.min(1, .45 + (LS.sp[sp] || 0) / LS.n * 1.6); } why.loc = li < 0 ? 'rarely caught here' : li < 2 ? 'a main target here' : li < 4 ? 'regular here' : 'sometimes here';
+  const li = spot.species.indexOf(sp); f.loc = li < 0 ? .45 : spot.occ && spot.occ[sp] ? .55 : Math.max(.55, 1 - li * .08);
+  const LS = typeof logStats === 'function' ? logStats(spot.id) : null; if (LS && LS.n) { const w = LS.n / (LS.n + 40); f.loc = (1 - w) * f.loc + w * Math.min(1, .45 + (LS.sp[sp] || 0) / LS.n * 1.6); } why.loc = li < 0 ? 'rarely caught here' : spot.occ && spot.occ[sp] ? 'sometimes here' : li < 2 ? 'a main target here' : li < 4 ? 'regular here' : 'sometimes here';
   const sol = solunarAt(c.t); f.moon = sol.act * (B.dark ? 1 - .25 * c.moon.fraction : 1); why.moon = moonName(c.moon.phase) + (sol.period ? ' · ' + sol.period + ' solunar period' : '');
   let tot = 0, ws = 0; for (const k in WEIGHTS) { if (f[k] == null) continue; const wt = WEIGHTS[k] * ((B.w && B.w[k]) || 1); tot += wt * f[k]; ws += wt; }
   let score = clamp((tot / ws - .38) / .55, 0, 1) * 10, warn = null;
@@ -3530,7 +3564,7 @@ function declutterLabels() {
 function updateMap() {
   if (!map) return;
   const sc = {}; state.rank.forEach(x => { sc[x.s.id] = x.r.score; });
-  const sel = state.selected, z = map.getZoom();
+  const sel = state.selected, z = map.getZoom(), noRec = state.target === 'all' ? '' : ' · no ' + SPECIES[state.target].short.toLowerCase() + ' records here';
   for (const s of SPOTS) {
     const o = layers[s.id], v = sc[s.id], on = v != null, col = on ? scoreCol(v) : THC.off, isSel = sel === s.id, dim = (sel && !isSel) || !on;
     const vis = isSel || spotVisible(s);
@@ -3544,14 +3578,14 @@ function updateMap() {
     if (o.shore) {
       o.shore.setStyle({ color: isSel ? THC.selLine : col, weight: isSel ? 4 : 3, opacity: isSel ? .35 : dim ? .3 : .95 });
       const el = o.shore.getElement && o.shore.getElement(); if (el) el.classList.toggle('sel', isSel);
-      o.shore.setTooltipContent(esc(s.name) + (on ? ' · ' + v.toFixed(1) : ''));
+      o.shore.setTooltipContent(esc(s.name) + (on ? ' · ' + v.toFixed(1) : noRec));
     }
     if (o.paths) { if (isSel && !map.hasLayer(o.paths)) o.paths.addTo(map); if (!isSel && map.hasLayer(o.paths)) map.removeLayer(o.paths); }
     const label = isSel || (z >= 15 && !!s.kind) || z >= 16;
     const key = col + '|' + isSel + '|' + label + '|' + dim + '|' + FAVS.has(s.id);
     if (_lastIcon[s.id] !== key) { o.marker.setIcon(spotIcon(s, isSel, dim && !isSel ? THC.off : col, label)); _lastIcon[s.id] = key; }
     o.marker.setZIndexOffset(isSel ? 2000 : on ? Math.round(v * 10) : -500);
-    o.marker.setTooltipContent(esc(s.name) + (s.kind ? ' · ' + KIND_NAME[s.kind] : '') + (on ? ' · ' + v.toFixed(1) : ''));
+    o.marker.setTooltipContent(esc(s.name) + (s.kind ? ' · ' + KIND_NAME[s.kind] : '') + (on ? ' · ' + v.toFixed(1) : noRec));
     if (isSel) { o.rings.forEach(r => r.bringToFront()); if (o.shore) o.shore.bringToFront(); }
   }
   traceSel(sel);
@@ -4424,7 +4458,7 @@ document.addEventListener('click', e => {
 
 function advise(sp, spot, t) {
   const G = GUIDE[sp], c = cond(spot, t); if (!c) return null;
-  const light = lightPhase(c), clar = c.fc ? c.clar : clamp(.15 + .35 * spot.runoff, 0, 1), wind = c.fc ? c.wind.spd : null;
+  const light = lightPhase(c), clar = c.fc ? c.clar : dryClar(spot), wind = c.fc ? c.wind.spd : null;
   const S = SPECIES[sp], [lo, hi] = S.temp, cold = c.sst < lo + .5, warm = c.sst > hi - 1;
   const flow = clamp(Math.abs(c.tide.rate) / .4, 0, 1), depth = spotDepth(spot);
   const why = [];
@@ -5509,8 +5543,8 @@ function condPanel(k, s, loc, sp, t, d0, now, sc, dr) {
   }
   if (k === 'water') {
     const c = cond(loc, t), r = c && scoreSp(loc, sp, c);
-    h += '<div class="kpis">' + kpi('Sea temperature', c ? c.sst.toFixed(1) + ' °C' : '—', c && c.sstClim ? 'Typical for the month (no live data)' : 'At the Heads', r && r.f.temp) + (c && c.fc ? kpi('Clarity', clarityLabel(c.clar), Math.round(c.rainW) + ' mm recent rain (weighted)', r.f.clarity) : '') + (c && c.swell ? kpi('Swell at the Heads', c.swell.h.toFixed(1) + ' m', Math.round(c.swell.p || 0) + ' s period' + (c.swell.h > 2 ? ' · ledges unsafe' : '')) : '') + '</div>';
-    h += '<span class="eyebrow">Water clarity · 7 days</span>' + tsChart(cSeries(d0, 3 * 3600, 56, 'clarity'), { k: 'clarity', lo: 0, hi: 100, ticks: [0, 8, 16, 24, 32, 40, 48].map(i => [i, fmtD(d0 + i * 10800 + 43200).split(',')[0]]), now: Math.round((t - d0) / 10800), H: 170, label: 'Water clarity index over a week', read: rdFn(' % clear', 0, dtFmt) });
+    h += '<div class="kpis">' + kpi('Sea temperature', c ? c.sst.toFixed(1) + ' °C' : '—', c && c.sstClim ? 'Typical for the month (no live data)' : 'At the Heads', r && r.f.temp) + (c && c.fc ? kpi('Clarity', clarityLabel(c.clar), (x => x == null ? 'No runoff in the water' : x === Infinity ? 'Runoff could last 2 weeks or more' : 'Runoff gone by about ' + fmtD(x))(clearsBy(loc, t)), r.f.clarity) : '') + (c && c.swell ? kpi('Swell at the Heads', c.swell.h.toFixed(1) + ' m', Math.round(c.swell.p || 0) + ' s period' + (c.swell.h > 2 ? ' · ledges unsafe' : '')) : '') + '</div>';
+    h += '<span class="eyebrow">Water clarity · 7 days</span>' + tsChart(cSeries(d0, 3 * 3600, 56, 'clarity'), { k: 'clarity', lo: 0, hi: 100, ticks: [0, 8, 16, 24, 32, 40, 48].map(i => [i, fmtD(d0 + i * 10800 + 43200).split(',')[0]]), now: Math.round((t - d0) / 10800), H: 170, label: 'Water clarity index over a week', read: rdFn(' % clear', 0, dtFmt) }) + '<p class="meta">Estimated from the past month of rain and the forecast. After a big storm the Heads clear in days, while the upper rivers can stay dirty for weeks.</p>';
     h += '<span class="eyebrow">Sea temperature · 7 days</span>' + tsChart(cSeries(d0, 3 * 3600, 56, 'temp'), { k: 'temp', ticks: [0, 8, 16, 24, 32, 40, 48].map(i => [i, fmtD(d0 + i * 10800 + 43200).split(',')[0]]), now: Math.round((t - d0) / 10800), H: 160, empty: 'No live sea temperature for these dates.', label: 'Sea temperature over a week', read: rdFn(' °C', 1, dtFmt) });
     h += '<span class="eyebrow">Swell at the Heads · 7 days</span>' + tsChart(cSeries(d0, 3 * 3600, 56, 'swell'), { k: 'swell', lo: 0, hiMin: 2.5, mono: '#5aa8e0', noband: true, ticks: [0, 8, 16, 24, 32, 40, 48].map(i => [i, fmtD(d0 + i * 10800 + 43200).split(',')[0]]), now: Math.round((t - d0) / 10800), H: 150, empty: 'No swell forecast for these dates.', label: 'Swell height over a week', read: rdFn(' m', 1, dtFmt) });
   }
@@ -8333,6 +8367,15 @@ function hookGuideHTML() {
   for (const [id, ks] of Object.entries(ADD)) { const s = SPOTS.find(x => x.id === id); if (!s) continue; for (const k of ks) if (SPECIES[k] && !s.species.includes(k) && !(s.reserve && NOCEPH.includes(k))) s.species.push(k); }
 })();
 
+/* ---------- kingfish: spots with a published record that the hand-made lists had missed */
+(function kingSpots() {
+  const by = id => SPOTS.find(s => s.id === id);
+  const c = by('clarkes'); if (c && !c.species.includes('king')) c.species.splice(1, 0, 'king');   // named a kingfish hot spot in the NSW DPI Sydney Harbour guide
+  if (!GUIDE.king.spots.includes('clarkes')) GUIDE.king.spots.push('clarkes');
+  // listed by Sydharbourhooks, Fishare or Bite Compass: caught now and then, so scored as "sometimes here"
+  for (const id of ['watsons', 'little-manly-point', 'manly-point', 'manly-wharf', 'parsley-bay', 'balmoral-wharf', 'rocky-point', 'rushcutters', 'clontarf-baths', 'lavender-bay', 'sawmillers', 'greenwich-wharf',
+    'pulpit-point', 'northwood-wharf', 'drummoyne-wharf', 'huntleys-wharf', 'gladesville-s', 'bedlam', 'roseville-ramp']) { const s = by(id); if (s && !s.species.includes('king')) { s.species.push('king'); s.occ = { ...s.occ, king: 1 }; } }
+})();
 /* ---------- accuracy: transparent boosts from known producers, fresh reports and recent logs */
 const PRODUCERS = {
   'lavender-bay': { sp: ['bream', 'trevally', 'king', 'flathead', 'snapper', 'tailor'], src: ['deckee', 'frmil'] },
